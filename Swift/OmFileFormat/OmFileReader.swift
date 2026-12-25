@@ -41,16 +41,9 @@ public struct OmFileReader<Backend: OmFileReaderBackend> {
             self.variable = data
             return
         }
-        /// Read data from root.offset by root.size. Important: data must remain accessible throughout the use of this variable!!
-        Self.adviseMetadata(fn: fn, offset: Int(offset), count: Int(size))
-        let dataVariable = try await fn.getDataChecked(offset: Int(offset), count: Int(size))
-        try dataVariable.withUnsafeBytes {
-            let error = om_variable_validate($0.baseAddress, UInt64($0.count))
-            guard error == ERROR_OK else {
-                throw OmFileFormatSwiftError.omDecoder(error: String(cString: om_error_string(error)))
-            }
-        }
-        self.variable = dataVariable
+        let location = try Self.metadataLocation(offset: offset, size: size)
+        Self.adviseMetadata(fn: fn, offset: location.offset, count: location.size)
+        self.variable = try await Self.readMetadata(fn: fn, location: location)
         adviseChildren()
     }
 
@@ -58,6 +51,24 @@ public struct OmFileReader<Backend: OmFileReaderBackend> {
         self.fn = fn
         self.variable = variable
         adviseChildren()
+    }
+
+    private static func metadataLocation(offset: UInt64, size: UInt64) throws -> (offset: Int, size: Int) {
+        guard let offset = Int(exactly: offset), let size = Int(exactly: size) else {
+            throw OmFileFormatSwiftError.omDecoder(error: "Read out of bounds")
+        }
+        return (offset, size)
+    }
+
+    private static func readMetadata(fn: Backend, location: (offset: Int, size: Int)) async throws -> Backend.DataType {
+        let data = try await fn.getDataChecked(offset: location.offset, count: location.size)
+        try data.withUnsafeBytes {
+            let error = om_variable_validate($0.baseAddress, UInt64($0.count))
+            guard error == ERROR_OK else {
+                throw OmFileFormatSwiftError.omDecoder(error: String(cString: om_error_string(error)))
+            }
+        }
+        return data
     }
 
     private static func adviseMetadata(fn: Backend, offset: Int, count: Int) {
@@ -137,15 +148,9 @@ public struct OmFileReader<Backend: OmFileReaderBackend> {
         }) else {
             return nil
         }
-        /// Read data from child.offset by child.size
-        let dataChild = try await fn.getDataChecked(offset: Int(offset), count: Int(size))
-        try dataChild.withUnsafeBytes {
-            let error = om_variable_validate($0.baseAddress, UInt64($0.count))
-            guard error == ERROR_OK else {
-                throw OmFileFormatSwiftError.omDecoder(error: String(cString: om_error_string(error)))
-            }
-        }
-        return OmFileReader(fn: fn, variable: dataChild)
+        let location = try Self.metadataLocation(offset: offset, size: size)
+        let data = try await Self.readMetadata(fn: fn, location: location)
+        return OmFileReader(fn: fn, variable: data)
     }
     
     public func getChild(name: String) async throws -> Self? {
